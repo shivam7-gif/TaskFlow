@@ -18,9 +18,13 @@ import { errorHandler } from "./src/middlewares/error.middleware.js";
 
 const app = express();
 
+const allowedOrigins = env.CLIENT_URL.split(",")
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
 app.use(
   cors({
-    origin: env.CLIENT_URL,
+    origin: allowedOrigins.length === 1 ? allowedOrigins[0] : allowedOrigins,
     credentials: true,
   })
 );
