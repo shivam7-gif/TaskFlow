@@ -31,6 +31,10 @@ app.use(
 app.use(express.json());
 app.use(cookieParser());
 
+app.get("/", (_req, res) => {
+  res.json({ ok: true, service: "taskflow-backend" });
+});
+
 app.get("/api/v1/health", async (_req, res, next) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
