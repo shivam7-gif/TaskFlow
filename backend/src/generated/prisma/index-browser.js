@@ -135,6 +135,16 @@ exports.Prisma.CompanyScalarFieldEnum = {
   updatedAt: 'updatedAt'
 };
 
+exports.Prisma.DepartmentScalarFieldEnum = {
+  id: 'id',
+  companyId: 'companyId',
+  name: 'name',
+  description: 'description',
+  headId: 'headId',
+  createdAt: 'createdAt',
+  updatedAt: 'updatedAt'
+};
+
 exports.Prisma.UserScalarFieldEnum = {
   id: 'id',
   companyId: 'companyId',
@@ -254,6 +264,7 @@ exports.TaskPriority = exports.$Enums.TaskPriority = {
 
 exports.Prisma.ModelName = {
   Company: 'Company',
+  Department: 'Department',
   User: 'User',
   Invitation: 'Invitation',
   Task: 'Task',

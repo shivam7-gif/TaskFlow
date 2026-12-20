@@ -56,12 +56,20 @@ router.get("/:employeeId", async (req, res, next) => {
         email: true,
         role: true,
         department: true,
+        managerId: true,
         isActive: true,
         manager: { select: { id: true, name: true } },
       },
     });
     if (!employee) throw new ApiError(404, "Employee not found.");
-    res.json({ employee });
+    res.json({
+      employee: {
+        ...employee,
+        departmentName: employee.department || null,
+        departmentId: employee.department ? encodeURIComponent(employee.department) : "",
+        managerName: employee.manager?.name || null,
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -73,8 +81,28 @@ router.post("/invite", requireRole("ADMIN"), async (req, res, next) => {
     if (!email?.trim()) throw new ApiError(400, "Email is required.");
 
     const normalizedEmail = email.trim().toLowerCase();
-    const existingUser = await prisma.user.findUnique({ where: { email: normalizedEmail } });
-    if (existingUser) throw new ApiError(409, "A user with this email already exists.");
+    const existingUser = await prisma.user.findUnique({
+      where: { email: normalizedEmail },
+      select: { id: true, companyId: true },
+    });
+    if (existingUser) {
+      if (existingUser.companyId === req.user.companyId) {
+        throw new ApiError(409, "This user is already a member of your workspace.");
+      }
+      throw new ApiError(409, "This email is already registered with another account.");
+    }
+
+    const existingInvite = await prisma.invitation.findFirst({
+      where: {
+        companyId: req.user.companyId,
+        email: normalizedEmail,
+        acceptedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+    });
+    if (existingInvite) {
+      throw new ApiError(409, "An invitation has already been sent to this email.");
+    }
 
     const resolvedDepartment =
       department?.trim() || (departmentId ? decodeURIComponent(departmentId) : null);
@@ -125,13 +153,46 @@ router.patch("/:employeeId", requireRole("ADMIN"), async (req, res, next) => {
     });
     if (!existing) throw new ApiError(404, "Employee not found.");
 
-    const { role, department, managerId } = req.body;
+    const { name, role, department, departmentId, managerId } = req.body;
+
+    let resolvedDepartment;
+    if (department !== undefined) {
+      resolvedDepartment = department?.trim() || null;
+    } else if (departmentId !== undefined) {
+      resolvedDepartment = departmentId ? decodeURIComponent(departmentId) : null;
+    }
+
+    let resolvedManagerId;
+    if (managerId !== undefined) {
+      resolvedManagerId = managerId || null;
+      if (resolvedManagerId === existing.id) {
+        throw new ApiError(400, "An employee cannot be their own reporting manager.");
+      }
+      if (resolvedManagerId) {
+        const manager = await prisma.user.findFirst({
+          where: { id: resolvedManagerId, companyId: req.user.companyId },
+          select: { id: true },
+        });
+        if (!manager) throw new ApiError(404, "Selected reporting manager was not found.");
+      }
+    }
+
     const employee = await prisma.user.update({
       where: { id: existing.id },
       data: {
+        ...(name !== undefined && name.trim() ? { name: name.trim() } : {}),
         ...(role ? { role } : {}),
-        ...(department !== undefined ? { department } : {}),
-        ...(managerId !== undefined ? { managerId } : {}),
+        ...(resolvedDepartment !== undefined ? { department: resolvedDepartment } : {}),
+        ...(resolvedManagerId !== undefined ? { managerId: resolvedManagerId } : {}),
+      },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        department: true,
+        managerId: true,
+        isActive: true,
       },
     });
     res.json({ employee });

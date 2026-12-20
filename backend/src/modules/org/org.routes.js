@@ -8,22 +8,42 @@ departmentsRouter.use(requireAuth);
 
 departmentsRouter.get("/", async (req, res, next) => {
   try {
-    const users = await prisma.user.findMany({
-      where: { companyId: req.user.companyId, isActive: true },
-      select: { id: true, name: true, department: true, role: true },
-    });
-    const tasks = await prisma.task.findMany({
-      where: { companyId: req.user.companyId },
-      select: { assigneeId: true, status: true },
-    });
+    const [savedDepartments, users, tasks] = await Promise.all([
+      prisma.department.findMany({
+        where: { companyId: req.user.companyId },
+        orderBy: { name: "asc" },
+      }),
+      prisma.user.findMany({
+        where: { companyId: req.user.companyId, isActive: true },
+        select: { id: true, name: true, department: true, role: true },
+      }),
+      prisma.task.findMany({
+        where: { companyId: req.user.companyId },
+        select: { assigneeId: true, status: true },
+      }),
+    ]);
 
+    const userById = new Map(users.map((u) => [u.id, u]));
     const deptMap = new Map();
+
+    for (const d of savedDepartments) {
+      const headUser = d.headId ? userById.get(d.headId) : null;
+      deptMap.set(d.name, {
+        id: encodeURIComponent(d.name),
+        name: d.name,
+        description: d.description || null,
+        headName: headUser?.name || null,
+        memberIds: new Set(),
+      });
+    }
+
     for (const u of users) {
       const name = u.department || "General";
       if (!deptMap.has(name)) {
         deptMap.set(name, {
           id: encodeURIComponent(name),
           name,
+          description: null,
           headName: u.role === "ADMIN" || u.role === "MANAGER" ? u.name : null,
           memberIds: new Set(),
         });
@@ -40,6 +60,7 @@ departmentsRouter.get("/", async (req, res, next) => {
       return {
         id: d.id,
         name: d.name,
+        description: d.description,
         headName: d.headName || "Unassigned",
         memberCount: d.memberIds.size,
         activeTasks: deptTasks.filter((t) => t.status !== "COMPLETED").length,
@@ -58,14 +79,42 @@ departmentsRouter.post("/", requireRole("ADMIN"), async (req, res, next) => {
     const name = req.body?.name?.trim();
     if (!name) throw new ApiError(400, "Department name is required.");
 
-    if (req.body.headId) {
-      await prisma.user.updateMany({
-        where: { id: req.body.headId, companyId: req.user.companyId },
+    const existing = await prisma.department.findFirst({
+      where: {
+        companyId: req.user.companyId,
+        name: { equals: name, mode: "insensitive" },
+      },
+    });
+    if (existing) throw new ApiError(409, "A department with this name already exists.");
+
+    const headId = req.body?.headId?.trim() || null;
+    if (headId) {
+      const headUser = await prisma.user.findFirst({
+        where: { id: headId, companyId: req.user.companyId },
+        select: { id: true },
+      });
+      if (!headUser) throw new ApiError(404, "Selected department head was not found.");
+
+      await prisma.user.update({
+        where: { id: headId },
         data: { department: name },
       });
     }
 
-    res.status(201).json({ id: encodeURIComponent(name), name });
+    const created = await prisma.department.create({
+      data: {
+        companyId: req.user.companyId,
+        name,
+        description: req.body?.description?.trim() || null,
+        headId,
+      },
+    });
+
+    res.status(201).json({
+      id: encodeURIComponent(created.name),
+      name: created.name,
+      description: created.description,
+    });
   } catch (err) {
     next(err);
   }
@@ -73,12 +122,51 @@ departmentsRouter.post("/", requireRole("ADMIN"), async (req, res, next) => {
 
 departmentsRouter.get("/:departmentId", async (req, res, next) => {
   try {
-    const name = decodeURIComponent(req.params.departmentId);
+    const decodedName = decodeURIComponent(req.params.departmentId);
+    const saved = await prisma.department.findFirst({
+      where: {
+        companyId: req.user.companyId,
+        OR: [{ id: req.params.departmentId }, { name: decodedName }],
+      },
+    });
+
+    const deptName = saved?.name || decodedName;
     const members = await prisma.user.findMany({
-      where: { companyId: req.user.companyId, department: name },
+      where: { companyId: req.user.companyId, isActive: true, department: deptName },
       select: { id: true, name: true, email: true, role: true },
     });
-    res.json({ department: { id: req.params.departmentId, name, members } });
+
+    const memberIds = members.map((m) => m.id);
+    const tasks = memberIds.length
+      ? await prisma.task.findMany({
+          where: { companyId: req.user.companyId, assigneeId: { in: memberIds } },
+          select: { status: true },
+        })
+      : [];
+
+    let headName = "Unassigned";
+    if (saved?.headId) {
+      const head = await prisma.user.findFirst({
+        where: { id: saved.headId, companyId: req.user.companyId },
+        select: { name: true },
+      });
+      if (head) headName = head.name;
+    } else {
+      const fallbackHead = members.find((m) => m.role === "ADMIN" || m.role === "MANAGER");
+      if (fallbackHead) headName = fallbackHead.name;
+    }
+
+    res.json({
+      department: {
+        id: encodeURIComponent(deptName),
+        name: deptName,
+        description: saved?.description || null,
+        headName,
+        activeTasks: tasks.filter((t) => t.status !== "COMPLETED").length,
+        completedTasks: tasks.filter((t) => t.status === "COMPLETED").length,
+        members,
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -152,37 +240,6 @@ notificationsRouter.get("/", async (req, res, next) => {
     });
     const items = rows.map((n) => ({ ...n, read: n.isRead }));
     res.json({ items });
-  } catch (err) {
-    next(err);
-  }
-});
-
-departmentsRouter.post("/", requireRole("ADMIN"), async (req, res, next) => {
-  try {
-    const name = req.body?.name?.trim();
-    if (!name) throw new ApiError(400, "Department name is required.");
-
-    if (req.body.headId) {
-      await prisma.user.updateMany({
-        where: { id: req.body.headId, companyId: req.user.companyId },
-        data: { department: name },
-      });
-    }
-
-    res.status(201).json({ id: encodeURIComponent(name), name });
-  } catch (err) {
-    next(err);
-  }
-});
-
-departmentsRouter.get("/:departmentId", async (req, res, next) => {
-  try {
-    const name = decodeURIComponent(req.params.departmentId);
-    const members = await prisma.user.findMany({
-      where: { companyId: req.user.companyId, department: name },
-      select: { id: true, name: true, email: true, role: true },
-    });
-    res.json({ department: { id: req.params.departmentId, name, members } });
   } catch (err) {
     next(err);
   }
